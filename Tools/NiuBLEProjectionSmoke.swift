@@ -553,8 +553,156 @@ struct NiuBLEProjectionSmoke {
         }
     }
 
+    static func niuExpiryChecks() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let accessEnd = start.addingTimeInterval(3600)
+        let refreshEnd = start.addingTimeInterval(7200)
+        for region in [NiuKqiRegion.domestic, .overseas] {
+            func login(_ data: [String: Any]) -> NiuKqiCloudSession {
+                NiuKqiCloud.parseLoginSession(data: data, region: region, appId: "test", now: start)!
+            }
+            let info: [String: Any] = ["access_token": "access", "refresh_token": "first", "token_expires_in": 3600]
+            let session = login(["token": info, "refresh_token_expires_in": " 7200 "])
+            precondition(session.expiresAt == accessEnd && session.credentials().refreshExpiresAt == refreshEnd)
+            precondition(session.withNewSessionID().credentials().refreshExpiresAt == refreshEnd)
+            precondition(session.isUsable(now: refreshEnd.addingTimeInterval(-1)) && !session.isUsable(now: refreshEnd))
+            precondition(!NiuKqiCloudAuth.needsProactiveRefresh(session, now: accessEnd.addingTimeInterval(-61), leeway: 60))
+            precondition(NiuKqiCloudAuth.needsProactiveRefresh(session, now: accessEnd.addingTimeInterval(-60), leeway: 60))
+            let flat = login(["access_token": "access", "refreshToken": "first",
+                              "tokenExpiresIn": "1800", "refreshTokenExpiresIn": 7200])
+            precondition(flat.expiresAt == start.addingTimeInterval(1800) && flat.credentials().refreshExpiresAt == refreshEnd)
+            for key in ["expires_in", "expiresIn", "expire_in"] {
+                var legacy = info
+                legacy[key] = 600
+                precondition(login(["token": legacy]).expiresAt == start.addingTimeInterval(600))
+            }
+            for bad in [0, -1, true, "NaN", "Infinity", "", NSNull()] as [Any] {
+                var malformed = info
+                malformed["token_expires_in"] = bad
+                malformed["refresh_token_expires_in"] = bad
+                let unknown = login(["token": malformed])
+                precondition(unknown.expiresAt == nil && unknown.credentials().refreshExpiresAt == nil)
+                precondition(login(["token": malformed, "token_expires_in": 3600]).expiresAt == accessEnd)
+            }
+            let refreshOnly = login(["access_token": "access", "refresh_token": "refresh", "refresh_token_expires_in": 10])
+            precondition(refreshOnly.expiresAt == nil && refreshOnly.isUsable(now: accessEnd) && !refreshOnly.canRenew(now: accessEnd))
+            precondition(login(["access_token": "access", "refresh_token_expires_in": 7200]).credentials().refreshExpiresAt == nil)
+        }
+
+        let rotating = NiuKqiCloudSession(token: "old", region: .domestic, appId: "test", expiresAt: start,
+                                          refreshToken: "first", refreshExpiresAt: refreshEnd)
+        let tracker = CloudAuthTestState()
+        let renew: NiuKqiCloudExecutor = { spec in
+            if spec.method == "GET" { return NiuKqiCloudJSON(value: ["ok": true]) }
+            precondition(spec.form?["grant_type"] == "refresh_token")
+            let step = tracker.bump("renew")
+            var info: [String: Any] = ["access_token": "access-\(step)", "token_expires_in": "600"]
+            if step == 2 { info["refresh_token"] = "second" }
+            if step == 3 { info["refresh_token"] = "third" }
+            var response: [String: Any] = ["token": info]
+            if step == 3 { response["refresh_token_expires_in"] = 7200 }
+            return NiuKqiCloudJSON(value: response)
+        }
+        let deadlines: [Date?] = [refreshEnd, nil, refreshEnd.addingTimeInterval(1200)]
+        for (index, expected) in deadlines.enumerated() {
+            let clock = start.addingTimeInterval(Double(index) * 600)
+            _ = try await NiuKqiCloud.authenticatedGET(
+                rotating, url: rotating.region.vehicleListURL, transport: renew,
+                now: { clock }, leeway: 60, hooks: cloudTestHooks(tracker))
+            precondition(rotating.expiresAt == clock.addingTimeInterval(600))
+            precondition(rotating.credentials().refreshExpiresAt == expected)
+        }
+        precondition(tracker.count("renew") == 3)
+        rotating.clearRenewalMaterial()
+        precondition(rotating.credentials().refreshExpiresAt == nil)
+
+        let end = start.addingTimeInterval(10)
+        let record = NiuKqiCloudKeepLogin.StoredRecord(
+            token: "access", appId: "test", sn: "TEST0001", mac: "aabbccddeeff",
+            overseas: true, expiry: end, refreshToken: "expired", fallbackAccount: "owner@example.test",
+            fallbackPasswordHash: NiuKqiCloud.passwordHash("synthetic-password"), refreshExpiresAt: start)
+        let data = try JSONEncoder().encode(record)
+        precondition(NiuKqiCloudKeepLogin.decodeRecord(
+            data, mac: record.mac, now: end, autoReloginEnabled: false) == nil)
+        for allow in [false, true] {
+            let restored = NiuKqiCloudKeepLogin.decodeRecord(
+                data, mac: record.mac, now: start, autoReloginEnabled: allow)!.session
+            precondition(restored.credentials().refreshExpiresAt == start)
+            let state = CloudAuthTestState()
+            let transport: NiuKqiCloudExecutor = { spec in
+                state.append("methods", spec.method)
+                if spec.method == "GET" { return NiuKqiCloudJSON(value: ["ok": true]) }
+                precondition(spec.form?["grant_type"] == "password")
+                return NiuKqiCloudJSON(value: ["access_token": "new", "refresh_token": "next", "refresh_token_expires_in": 7200])
+            }
+            _ = try await NiuKqiCloud.authenticatedGET(
+                restored, url: restored.region.vehicleListURL, transport: transport,
+                now: { start }, leeway: 60, hooks: cloudTestHooks(state))
+            precondition(state.list("methods") == ["GET"])
+            do {
+                _ = try await NiuKqiCloud.authenticatedGET(
+                    restored, url: restored.region.vehicleListURL, transport: transport,
+                    now: { end }, leeway: 60, hooks: cloudTestHooks(state))
+                precondition(allow && state.list("methods") == ["GET", "POST", "GET"])
+                precondition(restored.credentials().refreshExpiresAt == end.addingTimeInterval(7200))
+            } catch NiuKqiError.authRequired {
+                precondition(!allow && state.list("methods") == ["GET"] && state.list("manual") == ["access"])
+            }
+        }
+    }
+
+    static func shortSessionChecks() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let record = NiuKqiCloudKeepLogin.StoredRecord(
+            token: "initial", appId: "test", sn: "TEST0001", mac: "aabbccddeeff", overseas: false,
+            expiry: start.addingTimeInterval(60), refreshToken: "refresh", fallbackAccount: nil,
+            fallbackPasswordHash: nil, refreshExpiresAt: nil, accessReceivedAt: start)
+        let data = try JSONEncoder().encode(record)
+        let session = NiuKqiCloudKeepLogin.decodeRecord(
+            data, mac: record.mac, now: start, autoReloginEnabled: false)!.session.withNewSessionID()
+        let state = CloudAuthTestState()
+        let transport: NiuKqiCloudExecutor = { spec in
+            state.append("methods", spec.method)
+            if spec.method == "POST" {
+                precondition(spec.form?["grant_type"] == "refresh_token")
+                let step = state.bump("step")
+                return cloudTestOAuth("renewed-\(step)", nil, 30)
+            }
+            if spec.token == "renewed-1", state.bump("renewedGets") == 2 {
+                throw NiuKqiError.response("unauthorized", httpStatus: 401, cloudStatus: nil)
+            }
+            return NiuKqiCloudJSON(value: ["ok": true])
+        }
+        for offset in [0, 1, 59, 60, 61, 62] {
+            let clock = start.addingTimeInterval(Double(offset))
+            _ = try await NiuKqiCloud.authenticatedGET(
+                session, url: session.region.vehicleListURL, transport: transport,
+                now: { clock }, leeway: 60, hooks: cloudTestHooks(state))
+        }
+        precondition(state.list("methods") == ["GET", "GET", "GET", "POST", "GET", "GET", "POST", "GET", "GET"])
+        precondition(state.count("step") == 2 && state.list("manual").isEmpty)
+
+        let expired = NiuKqiCloudSession(token: "access", region: .domestic, appId: "test",
+                                         refreshToken: "expired", refreshExpiresAt: start)
+        let rejected = CloudAuthTestState()
+        let deny: NiuKqiCloudExecutor = { spec in
+            rejected.append("methods", spec.method)
+            throw NiuKqiError.response("unauthorized", httpStatus: 200, cloudStatus: 1131)
+        }
+        do {
+            _ = try await NiuKqiCloud.authenticatedGET(
+                expired, url: expired.region.vehicleListURL, transport: deny,
+                now: { start }, leeway: 60, hooks: cloudTestHooks(rejected))
+            preconditionFailure("an expired refresh token cannot recover this session")
+        } catch NiuKqiError.authRequired {
+            precondition(rejected.list("methods") == ["GET"] && rejected.list("manual") == ["access"])
+        }
+    }
+
     static func cloudAuthChecks() async throws {
         try await myDevicesChecks()
+        try await niuExpiryChecks()
+        try await shortSessionChecks()
         let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
         let digest = NiuKqiCloud.passwordHash("synthetic-password")
         precondition(digest == "6ee7966bfda254813a6a475e009f6780")

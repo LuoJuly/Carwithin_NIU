@@ -34,7 +34,15 @@ internal data class NiuKqiCloudSessionCredentials(
     val expiresAt: Long,
     val fallbackAccount: String?,
     val fallbackPasswordHash: String?,
+    val refreshExpiresAt: Long? = null,
+    val accessReceivedAt: Long? = null,
 ) {
+    fun validRefreshToken(now: Long): String? =
+        refreshToken?.takeIf { it.isNotBlank() && (refreshExpiresAt == null || now < refreshExpiresAt) }
+
+    fun canRenew(now: Long): Boolean = validRefreshToken(now) != null ||
+        (!fallbackAccount.isNullOrBlank() && !fallbackPasswordHash.isNullOrBlank())
+
     override fun toString() = "NiuKqiCloudSessionCredentials(expiresAt=$expiresAt)"
 }
 
@@ -42,6 +50,7 @@ internal data class NiuKqiCloudOAuthToken(
     val token: String,
     val refreshToken: String?,
     val expiresAt: Long,
+    val refreshExpiresAt: Long? = null,
 ) {
     override fun toString() = "NiuKqiCloudOAuthToken(expiresAt=$expiresAt)"
 }
@@ -68,12 +77,16 @@ internal class NiuKqiCloudAuthState(
     initialRefreshToken: String?,
     initialFallbackAccount: String?,
     initialFallbackPasswordHash: String?,
+    initialRefreshExpiresAt: Long?,
+    initialAccessReceivedAt: Long?,
 ) {
     val lock = Any()
     val sessionID: String = UUID.randomUUID().toString()
     private var tokenValue = initialToken
     private var expiresAtValue = initialExpiresAt
+    private var accessReceivedAtValue = initialAccessReceivedAt
     private var refreshTokenValue = initialRefreshToken?.takeIf { it.isNotBlank() }
+    private var refreshExpiresAtValue = initialRefreshExpiresAt.takeIf { refreshTokenValue != null }
     private var fallbackAccountValue = initialFallbackAccount?.takeIf { it.isNotBlank() }
     private var fallbackHashValue = initialFallbackPasswordHash?.takeIf { it.isNotBlank() }
     internal var flight: NiuKqiCloudFlight? = null
@@ -92,15 +105,12 @@ internal class NiuKqiCloudAuthState(
         expiresAt = expiresAtValue,
         fallbackAccount = fallbackAccountValue,
         fallbackPasswordHash = fallbackHashValue,
+        refreshExpiresAt = refreshExpiresAtValue,
+        accessReceivedAt = accessReceivedAtValue,
     )
 
     fun hasPasswordFallback(): Boolean = synchronized(lock) {
         !fallbackAccountValue.isNullOrBlank() && !fallbackHashValue.isNullOrBlank()
-    }
-
-    fun hasRenewalMaterial(): Boolean = synchronized(lock) {
-        !refreshTokenValue.isNullOrBlank() ||
-            (!fallbackAccountValue.isNullOrBlank() && !fallbackHashValue.isNullOrBlank())
     }
 
     fun clearFallback() {
@@ -113,6 +123,7 @@ internal class NiuKqiCloudAuthState(
     fun clearRenewalMaterial() {
         synchronized(lock) {
             refreshTokenValue = null
+            refreshExpiresAtValue = null
             fallbackAccountValue = null
             fallbackHashValue = null
         }
@@ -124,15 +135,22 @@ internal class NiuKqiCloudAuthState(
         refreshToken: String?,
         replaceRefreshToken: Boolean,
         expiresAt: Long,
+        refreshExpiresAt: Long? = null,
+        accessReceivedAt: Long? = null,
     ): Boolean = synchronized(lock) {
         if (tokenValue != expectedToken || token.isBlank()) return@synchronized false
         tokenValue = token
-        if (replaceRefreshToken) {
-            refreshTokenValue = refreshToken?.takeIf { it.isNotBlank() }
-        } else {
-            refreshToken?.takeIf { it.isNotBlank() }?.let { refreshTokenValue = it }
+        val nextRefresh = refreshToken?.takeIf { it.isNotBlank() }
+            ?: refreshTokenValue.takeUnless { replaceRefreshToken }
+        // A missing lifetime must neither extend a retained token nor follow a rotation.
+        refreshExpiresAtValue = when {
+            nextRefresh == null -> null
+            nextRefresh != refreshTokenValue -> refreshExpiresAt
+            else -> refreshExpiresAt ?: refreshExpiresAtValue
         }
+        refreshTokenValue = nextRefresh
         expiresAtValue = expiresAt
+        accessReceivedAtValue = accessReceivedAt
         true
     }
 }
@@ -167,7 +185,8 @@ internal object NiuKqiCloudAuthIntegration : NiuKqiCloudAuthHooks {
 
 internal object NiuKqiCloudTokens {
     private const val MAX_TTL_SECONDS = 31_536_000.0
-    private val expiryKeys = listOf("expires_in", "expiresIn", "expire_in")
+    private val accessExpiryKeys = listOf("expires_in", "expiresIn", "expire_in", "token_expires_in", "tokenExpiresIn")
+    private val refreshExpiryKeys = listOf("refresh_token_expires_in", "refreshTokenExpiresIn")
 
     private fun firstNonBlank(vararg values: String?): String? =
         values.firstOrNull { !it.isNullOrBlank() }
@@ -182,9 +201,9 @@ internal object NiuKqiCloudTokens {
         return value
     }
 
-    fun expiryAt(tokenInfo: JSONObject, fallback: JSONObject?, now: Long): Long {
-        for (source in listOfNotNull(tokenInfo, fallback)) {
-            for (key in expiryKeys) {
+    private fun expiryAt(sources: List<JSONObject>, keys: List<String>, now: Long): Long? {
+        for (source in sources) {
+            for (key in keys) {
                 if (!source.has(key) || source.isNull(key)) continue
                 val seconds = positiveSeconds(source.opt(key)) ?: continue
                 val milliseconds = (minOf(seconds, MAX_TTL_SECONDS) * 1000.0).toLong()
@@ -193,7 +212,7 @@ internal object NiuKqiCloudTokens {
                 else now + milliseconds
             }
         }
-        return Long.MAX_VALUE
+        return null
     }
 
     fun parseTokenData(
@@ -202,17 +221,20 @@ internal object NiuKqiCloudTokens {
         now: Long,
     ): NiuKqiCloudOAuthToken? {
         val info = data.optJSONObject("token") ?: data
-        val token = info.optString("access_token").takeIf { it.isNotBlank() } ?: return null
+        val token = (info.opt("access_token") as? String)?.takeIf { it.isNotBlank() } ?: return null
+        val sources = if (info === data) listOf(info) else listOf(info, data)
         val returnedRefresh = firstNonBlank(
-            info.optString("refresh_token"),
-            info.optString("refreshToken"),
-            data.optString("refresh_token"),
+            info.opt("refresh_token") as? String,
+            info.opt("refreshToken") as? String,
+            data.opt("refresh_token") as? String,
+            data.opt("refreshToken") as? String,
         )
         val refresh = returnedRefresh ?: previousRefreshToken?.takeIf { it.isNotBlank() }
         return NiuKqiCloudOAuthToken(
             token = token,
             refreshToken = refresh,
-            expiresAt = expiryAt(info, data.takeIf { it !== info }, now),
+            expiresAt = expiryAt(sources, accessExpiryKeys, now) ?: Long.MAX_VALUE,
+            refreshExpiresAt = if (refresh == null) null else expiryAt(sources, refreshExpiryKeys, now),
         )
     }
 }
@@ -237,9 +259,13 @@ internal object NiuKqiCloudAuth {
     }
 
     fun needsProactiveRefresh(session: NiuKqiCloudSession, now: Long, leewayMs: Long): Boolean {
-        val expires = session.expiresAt
+        val snapshot = session.authState.snapshot()
+        val expires = snapshot.expiresAt
         if (expires == Long.MAX_VALUE) return false
         if (expires <= now) return true
+        // A short-lived token may already be inside the leeway when issued.
+        // Use it until expiry or explicit rejection instead of renewing on every GET.
+        if (snapshot.accessReceivedAt != null && expires - snapshot.accessReceivedAt <= leewayMs) return false
         return expires - now <= leewayMs
     }
 
@@ -274,7 +300,7 @@ internal object NiuKqiCloudAuth {
             val existing = state.flight
             if (existing != null) {
                 flight = existing
-            } else if (!state.hasRenewalMaterial()) {
+            } else if (!state.snapshotLocked().canRenew(now())) {
                 flight = null
             } else {
                 val created = NiuKqiCloudFlight()
@@ -328,7 +354,7 @@ internal object NiuKqiCloudAuth {
         hooks: NiuKqiCloudAuthHooks,
     ): NiuKqiCloudRenewOutcome {
         var refreshRejected = false
-        val refresh = snapshot.refreshToken?.takeIf { it.isNotBlank() }
+        val refresh = snapshot.validRefreshToken(now())
         if (refresh != null) {
             try {
                 val data = transport.execute(
@@ -342,7 +368,8 @@ internal object NiuKqiCloudAuth {
                         ),
                     ),
                 )
-                val parsed = NiuKqiCloudTokens.parseTokenData(data, refresh, now())
+                val receivedAt = now()
+                val parsed = NiuKqiCloudTokens.parseTokenData(data, refresh, receivedAt)
                     ?: return NiuKqiCloudRenewOutcome.Transient(transientError())
                 val applied = session.authState.applyRenewal(
                     expectedToken = snapshot.token,
@@ -350,6 +377,8 @@ internal object NiuKqiCloudAuth {
                     refreshToken = parsed.refreshToken,
                     replaceRefreshToken = false,
                     expiresAt = parsed.expiresAt,
+                    refreshExpiresAt = parsed.refreshExpiresAt,
+                    accessReceivedAt = receivedAt,
                 )
                 if (!applied) {
                     return if (session.token.isNotBlank()) NiuKqiCloudRenewOutcome.Renewed
@@ -382,7 +411,8 @@ internal object NiuKqiCloudAuth {
                         ),
                     ),
                 )
-                val parsed = NiuKqiCloudTokens.parseTokenData(data, null, now())
+                val receivedAt = now()
+                val parsed = NiuKqiCloudTokens.parseTokenData(data, null, receivedAt)
                     ?: return NiuKqiCloudRenewOutcome.Transient(transientError())
                 val applied = session.authState.applyRenewal(
                     expectedToken = snapshot.token,
@@ -390,6 +420,8 @@ internal object NiuKqiCloudAuth {
                     refreshToken = parsed.refreshToken,
                     replaceRefreshToken = true,
                     expiresAt = parsed.expiresAt,
+                    refreshExpiresAt = parsed.refreshExpiresAt,
+                    accessReceivedAt = receivedAt,
                 )
                 if (!applied) {
                     return if (session.token.isNotBlank()) NiuKqiCloudRenewOutcome.Renewed
@@ -427,8 +459,13 @@ internal object NiuKqiCloudAuth {
         }
         var renewalAttempted = false
         var proactiveTransient: NiuKqiCloudError? = null
-        if (needsProactiveRefresh(session, now(), leewayMs)) {
-            if (session.hasRenewalMaterial) {
+        val startedAt = now()
+        if (needsProactiveRefresh(session, startedAt, leewayMs)) {
+            // Avoid a password sign-in merely because the refresh token expired first.
+            val snapshot = session.authState.snapshot()
+            if (snapshot.validRefreshToken(startedAt) != null ||
+                (snapshot.expiresAt <= startedAt && snapshot.canRenew(startedAt))
+            ) {
                 renewalAttempted = true
                 when (
                     val outcome = renewBlocking(
@@ -451,7 +488,7 @@ internal object NiuKqiCloudAuth {
         try {
             return transport.execute(request.copy(token = tokenUsed))
         } catch (error: NiuKqiCloudError) {
-            if (isAuthLoss(error) && !renewalAttempted && session.hasRenewalMaterial) {
+            if (isAuthLoss(error) && !renewalAttempted && session.canRenew(now())) {
                 val outcome = renewBlocking(
                     session, tokenUsed, transport, now, leewayMs, hooks
                 )
@@ -474,7 +511,7 @@ internal object NiuKqiCloudAuth {
             }
             if (isAuthLoss(error)) {
                 proactiveTransient?.let { throw it }
-                if (!renewalAttempted && !session.hasRenewalMaterial) {
+                if (!renewalAttempted && !session.canRenew(now())) {
                     hooks.manualLoginRequired(session)
                     throw manualError()
                 }

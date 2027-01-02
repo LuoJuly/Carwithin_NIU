@@ -179,16 +179,19 @@ internal class NiuKqiCredentialStore(context: Context) {
         if (!keepLogin() || sn.isBlank() || !session.isUsable()) return false
         val slot = java.util.UUID.randomUUID().toString()
         val allowFallback = autoRelogin()
+        val snapshot = session.authState.snapshot()
         val record = NiuKqiStoredLogin(
             mac = mac,
             sn = sn,
             region = session.region,
             appId = session.appId,
-            token = session.token,
-            expiresAt = session.expiresAt,
-            refreshToken = session.refreshToken,
-            fallbackAccount = session.passwordFallbackAccount.takeIf { allowFallback },
-            fallbackPasswordHash = session.passwordFallbackHash.takeIf { allowFallback },
+            token = snapshot.token,
+            expiresAt = snapshot.expiresAt,
+            refreshToken = snapshot.refreshToken,
+            fallbackAccount = snapshot.fallbackAccount.takeIf { allowFallback },
+            fallbackPasswordHash = snapshot.fallbackPasswordHash.takeIf { allowFallback },
+            refreshExpiresAt = snapshot.refreshExpiresAt,
+            accessReceivedAt = snapshot.accessReceivedAt.takeIf { snapshot.expiresAt != Long.MAX_VALUE },
         )
         if (!writeLoginRecord(slot, record)) return false
         if (!loginPrefs.edit().putString("slot", slot).commit()) {
@@ -223,6 +226,8 @@ internal class NiuKqiCredentialStore(context: Context) {
             refreshToken = record.refreshToken,
             fallbackAccount = record.fallbackAccount.takeIf { allowFallback },
             fallbackPasswordHash = record.fallbackPasswordHash.takeIf { allowFallback },
+            refreshExpiresAt = record.refreshExpiresAt,
+            accessReceivedAt = record.accessReceivedAt,
         )
         if (!session.isUsable()) {
             forgetLogin()

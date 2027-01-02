@@ -40,6 +40,8 @@ internal class NiuKqiCloudSession(
     refreshToken: String? = null,
     fallbackAccount: String? = null,
     fallbackPasswordHash: String? = null,
+    refreshExpiresAt: Long? = null,
+    accessReceivedAt: Long? = null,
 ) {
     private val state: NiuKqiCloudAuthState
 
@@ -51,6 +53,8 @@ internal class NiuKqiCloudSession(
             initialRefreshToken = refreshToken,
             initialFallbackAccount = account,
             initialFallbackPasswordHash = hash,
+            initialRefreshExpiresAt = refreshExpiresAt,
+            initialAccessReceivedAt = accessReceivedAt,
         )
     }
 
@@ -62,7 +66,8 @@ internal class NiuKqiCloudSession(
     val passwordFallbackAccount: String? get() = state.fallbackAccount()
     val passwordFallbackHash: String? get() = state.fallbackPasswordHash()
     val hasPasswordFallback: Boolean get() = state.hasPasswordFallback()
-    val hasRenewalMaterial: Boolean get() = state.hasRenewalMaterial()
+    val hasRenewalMaterial: Boolean get() = canRenew(System.currentTimeMillis())
+    fun canRenew(now: Long): Boolean = state.snapshot().canRenew(now)
 
     fun copyForNewBinding(): NiuKqiCloudSession {
         val snap = state.snapshot()
@@ -74,6 +79,8 @@ internal class NiuKqiCloudSession(
             refreshToken = snap.refreshToken,
             fallbackAccount = snap.fallbackAccount,
             fallbackPasswordHash = snap.fallbackPasswordHash,
+            refreshExpiresAt = snap.refreshExpiresAt,
+            accessReceivedAt = snap.accessReceivedAt,
         )
     }
 
@@ -81,7 +88,7 @@ internal class NiuKqiCloudSession(
         expiresAt != Long.MAX_VALUE && expiresAt <= now
 
     fun isUsable(now: Long = System.currentTimeMillis()): Boolean =
-        token.isNotBlank() && (!isExpired(now) || hasRenewalMaterial)
+        token.isNotBlank() && (!isExpired(now) || canRenew(now))
 
     fun clearPasswordFallback() = state.clearFallback()
     fun clearRenewalMaterial() = state.clearRenewalMaterial()
@@ -243,6 +250,8 @@ internal object NiuKqiCloud {
             refreshToken = parsed.refreshToken,
             fallbackAccount = fallbackAccount,
             fallbackPasswordHash = fallbackPasswordHash,
+            refreshExpiresAt = parsed.refreshExpiresAt,
+            accessReceivedAt = now,
         )
     }
 

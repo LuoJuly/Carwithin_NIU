@@ -155,7 +155,9 @@ Phone hotspot diagnostics distinguish the requested temporary hotspot settings, 
 
 New dashboard and compatible Wi-Fi entries start with `NIU Link+ XXXXXX`. Replace the suffix, enter the full name or scan a Wi-Fi QR code at the top of Wi-Fi management. Tap a saved network to select, long-press to edit, or swipe left to edit or delete. Entries created in phone hotspot mode have a concentric ring icon. Android native P2P still uses device discovery. Temporary system hotspots remain in memory. Phone hotspot mode supports all NIU Wi-Fi models and retries transient TCP startup errors for up to 45 seconds. Optional adaptation caps video at 15 FPS and 1 Mbps and reduces frame rate under pressure.
 
-The dashboard displays local weekday and time. Opening the app or the ride dashboard refreshes the bound vehicle ticket when signed in. Encrypted token persistence defaults to on and can be disabled on the sign-in page. The app never saves the account password.
+The dashboard displays local weekday and time. Opening the app or the ride dashboard refreshes the bound vehicle ticket when signed in. Encrypted token persistence defaults to on and can be disabled on the sign-in page. The app never saves the plaintext password.
+
+The app tracks access and refresh token expiry separately. On a cloud read, it can use a valid refresh token within 60 seconds of access expiry. Tokens issued for 60 seconds or less are used until expiry or rejection. With no known deadline, the app waits for an explicit authentication failure. Temporary failures preserve the session and BLE credentials. Optional automatic sign-in is off by default. When enabled, the app can try the saved password digest once after a refresh token is explicitly rejected or access expires without a usable refresh token.
 
 Wi-Fi output settings work with all four NIU Wi-Fi modes and are saved per model. Changes apply on the next start. Static refresh, smart matching, static animation optimization and active delay default to off. Adaptive pacing and stall recovery are separate switches. The selected transport protocol is preserved.
 

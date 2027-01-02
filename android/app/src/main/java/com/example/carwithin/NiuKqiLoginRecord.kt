@@ -16,12 +16,18 @@ internal data class NiuKqiStoredLogin(
     val refreshToken: String? = null,
     val fallbackAccount: String? = null,
     val fallbackPasswordHash: String? = null,
+    val refreshExpiresAt: Long? = null,
+    val accessReceivedAt: Long? = null,
 ) {
     override fun toString() = "NiuKqiStoredLogin(region=$region)"
 }
 
 /** Compact backward-compatible encoding of the encrypted keep-login file. */
 internal object NiuKqiLoginRecordCodec {
+    // Optional suffix. The old encoding ends after the fallback fields.
+    private const val REFRESH_EXPIRY = 1
+    private const val ACCESS_RECEIVED = 2
+
     fun encode(record: NiuKqiStoredLogin): ByteArray {
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use { stream ->
@@ -41,6 +47,15 @@ internal object NiuKqiLoginRecordCodec {
             if (hasFallback) {
                 stream.writeUTF(account)
                 stream.writeUTF(hash)
+            }
+            val refreshExpiry = record.refreshExpiresAt.takeIf { refresh != null }
+            val received = record.accessReceivedAt
+            val flags = (if (refreshExpiry != null) REFRESH_EXPIRY else 0) or
+                (if (received != null) ACCESS_RECEIVED else 0)
+            if (flags != 0) {
+                stream.writeByte(flags)
+                if (refreshExpiry != null) stream.writeLong(refreshExpiry)
+                if (received != null) stream.writeLong(received)
             }
         }
         return buffer.toByteArray()
@@ -68,6 +83,14 @@ internal object NiuKqiLoginRecordCodec {
                         hash = stream.readUTF()
                     }
                 }
+                val flags = if (stream.available() > 0) {
+                    stream.readUnsignedByte().also { if (it !in 1..(REFRESH_EXPIRY or ACCESS_RECEIVED)) return null }
+                } else 0
+                val refreshExpiresAt = if (flags and REFRESH_EXPIRY != 0) {
+                    if (refresh == null) return null
+                    stream.readLong()
+                } else null
+                val received = if (flags and ACCESS_RECEIVED != 0) stream.readLong() else null
                 if (stream.available() != 0) return null
                 NiuKqiStoredLogin(
                     mac = mac,
@@ -79,6 +102,8 @@ internal object NiuKqiLoginRecordCodec {
                     refreshToken = refresh,
                     fallbackAccount = account,
                     fallbackPasswordHash = hash,
+                    refreshExpiresAt = refreshExpiresAt,
+                    accessReceivedAt = received,
                 )
             }
         } catch (_: Exception) {

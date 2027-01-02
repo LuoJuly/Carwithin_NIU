@@ -12015,20 +12015,37 @@ struct NiuKqiCloudSessionCredentials: Sendable {
     let expiresAt: Date?
     let fallbackAccount: String?
     let fallbackPasswordHash: String?
+    let refreshExpiresAt: Date?
+    let accessReceivedAt: Date?
+
+    func validRefreshToken(now: Date) -> String? {
+        if let refreshExpiresAt, now >= refreshExpiresAt { return nil }
+        return refreshToken
+    }
+
+    func canRenew(now: Date) -> Bool {
+        validRefreshToken(now: now) != nil ||
+            (!(fallbackAccount ?? "").isEmpty && !(fallbackPasswordHash ?? "").isEmpty)
+    }
 }
 
 final class NiuKqiCloudSessionState: @unchecked Sendable {
     private let lock = NSLock()
     private var tokenStorage: String
     private var refreshTokenStorage: String?
+    private var refreshExpiresAtStorage: Date?
+    private var accessReceivedAtStorage: Date?
     private var expiresAtStorage: Date?
     private var fallbackAccountStorage: String?
     private var fallbackHashStorage: String?
 
     init(token: String, refreshToken: String?, expiresAt: Date?,
-         fallbackAccount: String?, fallbackPasswordHash: String?) {
+         fallbackAccount: String?, fallbackPasswordHash: String?, refreshExpiresAt: Date?,
+         accessReceivedAt: Date?) {
         tokenStorage = token
         refreshTokenStorage = refreshToken?.isEmpty == false ? refreshToken : nil
+        refreshExpiresAtStorage = refreshTokenStorage == nil ? nil : refreshExpiresAt
+        accessReceivedAtStorage = accessReceivedAt
         expiresAtStorage = expiresAt
         fallbackAccountStorage = fallbackAccount
         fallbackHashStorage = fallbackPasswordHash
@@ -12066,19 +12083,15 @@ final class NiuKqiCloudSessionState: @unchecked Sendable {
             refreshToken: refreshTokenStorage,
             expiresAt: expiresAtStorage,
             fallbackAccount: fallbackAccountStorage,
-            fallbackPasswordHash: fallbackHashStorage
+            fallbackPasswordHash: fallbackHashStorage,
+            refreshExpiresAt: refreshExpiresAtStorage,
+            accessReceivedAt: accessReceivedAtStorage
         )
     }
 
     func hasPasswordFallback() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return !(fallbackAccountStorage ?? "").isEmpty && !(fallbackHashStorage ?? "").isEmpty
-    }
-
-    func hasRenewalMaterial() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return !(refreshTokenStorage ?? "").isEmpty ||
-            (!(fallbackAccountStorage ?? "").isEmpty && !(fallbackHashStorage ?? "").isEmpty)
     }
 
     func clearFallback() {
@@ -12090,21 +12103,28 @@ final class NiuKqiCloudSessionState: @unchecked Sendable {
     func clearRenewalMaterial() {
         lock.lock(); defer { lock.unlock() }
         refreshTokenStorage = nil
+        refreshExpiresAtStorage = nil
         fallbackAccountStorage = nil
         fallbackHashStorage = nil
     }
 
     func applyRenewal(expectedToken: String, token: String, refreshToken: String?,
-                      replaceRefreshToken: Bool, expiresAt: Date?) -> Bool {
+                      replaceRefreshToken: Bool, expiresAt: Date?, refreshExpiresAt: Date?,
+                      accessReceivedAt: Date?) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard tokenStorage == expectedToken, !token.isEmpty else { return false }
         tokenStorage = token
-        if replaceRefreshToken {
-            refreshTokenStorage = (refreshToken?.isEmpty == false) ? refreshToken : nil
-        } else if let refreshToken, !refreshToken.isEmpty {
-            refreshTokenStorage = refreshToken
+        let nextRefresh = refreshToken.flatMap { $0.isEmpty ? nil : $0 } ??
+            (replaceRefreshToken ? nil : refreshTokenStorage)
+        // Preserve a missing lifetime only when the same refresh token is retained.
+        if nextRefresh == nil {
+            refreshExpiresAtStorage = nil
+        } else if nextRefresh != refreshTokenStorage || refreshExpiresAt != nil {
+            refreshExpiresAtStorage = refreshExpiresAt
         }
+        refreshTokenStorage = nextRefresh
         expiresAtStorage = expiresAt
+        accessReceivedAtStorage = accessReceivedAt
         return true
     }
 }
@@ -12120,7 +12140,8 @@ struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomD
 
     init(token: String, region: NiuKqiRegion, appId: String, expiresAt: Date? = nil,
          refreshToken: String? = nil, passwordFallbackAccount: String? = nil,
-         passwordFallbackHash: String? = nil, sessionID: UUID = UUID()) {
+         passwordFallbackHash: String? = nil, sessionID: UUID = UUID(),
+         refreshExpiresAt: Date? = nil, accessReceivedAt: Date? = nil) {
         let fallback = Self.normalizedPasswordFallback(account: passwordFallbackAccount,
                                                        hash: passwordFallbackHash)
         self.region = region
@@ -12131,7 +12152,9 @@ struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomD
             refreshToken: refreshToken,
             expiresAt: expiresAt,
             fallbackAccount: fallback.0,
-            fallbackPasswordHash: fallback.1
+            fallbackPasswordHash: fallback.1,
+            refreshExpiresAt: refreshExpiresAt,
+            accessReceivedAt: accessReceivedAt
         )
     }
 
@@ -12151,7 +12174,8 @@ struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomD
     var passwordFallbackAccount: String? { state.fallbackAccount }
     var passwordFallbackHash: String? { state.fallbackPasswordHash }
     var hasPasswordFallback: Bool { state.hasPasswordFallback() }
-    var hasRenewalMaterial: Bool { state.hasRenewalMaterial() }
+    var hasRenewalMaterial: Bool { canRenew(now: Date()) }
+    func canRenew(now: Date) -> Bool { credentials().canRenew(now: now) }
 
     func isExpired(now: Date = Date()) -> Bool {
         guard let expiresAt else { return false }
@@ -12159,18 +12183,21 @@ struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomD
     }
 
     func isUsable(now: Date = Date()) -> Bool {
-        !token.isEmpty && (!isExpired(now: now) || hasRenewalMaterial)
+        !token.isEmpty && (!isExpired(now: now) || canRenew(now: now))
     }
 
     func withNewSessionID() -> NiuKqiCloudSession {
-        NiuKqiCloudSession(
-            token: token,
+        let snapshot = credentials()
+        return NiuKqiCloudSession(
+            token: snapshot.token,
             region: region,
             appId: appId,
-            expiresAt: expiresAt,
-            refreshToken: refreshToken,
-            passwordFallbackAccount: passwordFallbackAccount,
-            passwordFallbackHash: passwordFallbackHash
+            expiresAt: snapshot.expiresAt,
+            refreshToken: snapshot.refreshToken,
+            passwordFallbackAccount: snapshot.fallbackAccount,
+            passwordFallbackHash: snapshot.fallbackPasswordHash,
+            refreshExpiresAt: snapshot.refreshExpiresAt,
+            accessReceivedAt: snapshot.accessReceivedAt
         )
     }
 
@@ -12180,10 +12207,12 @@ struct NiuKqiCloudSession: Sendable, Equatable, CustomStringConvertible, CustomD
     func clearRenewalMaterial() { state.clearRenewalMaterial() }
 
     func applyRenewal(expectedToken: String, token: String, refreshToken: String?,
-                      replaceRefreshToken: Bool, expiresAt: Date?) -> Bool {
+                      replaceRefreshToken: Bool, expiresAt: Date?, refreshExpiresAt: Date? = nil,
+                      accessReceivedAt: Date? = nil) -> Bool {
         state.applyRenewal(expectedToken: expectedToken, token: token,
                            refreshToken: refreshToken, replaceRefreshToken: replaceRefreshToken,
-                           expiresAt: expiresAt)
+                           expiresAt: expiresAt, refreshExpiresAt: refreshExpiresAt,
+                           accessReceivedAt: accessReceivedAt)
     }
 
     static func == (lhs: NiuKqiCloudSession, rhs: NiuKqiCloudSession) -> Bool {
@@ -12265,7 +12294,12 @@ actor NiuKqiCloudAuth {
 
     static func needsProactiveRefresh(_ session: NiuKqiCloudSession, now: Date,
                                       leeway: TimeInterval) -> Bool {
-        guard let expiresAt = session.expiresAt else { return false }
+        let snapshot = session.credentials()
+        guard let expiresAt = snapshot.expiresAt else { return false }
+        if now >= expiresAt { return true }
+        // Avoid renewing on every read if the entire lifetime fits inside the leeway.
+        if let received = snapshot.accessReceivedAt,
+           expiresAt.timeIntervalSince(received) <= leeway { return false }
         return now.addingTimeInterval(leeway) >= expiresAt
     }
 
@@ -12280,7 +12314,7 @@ actor NiuKqiCloudAuth {
            !Self.needsProactiveRefresh(session, now: now(), leeway: leeway) {
             return .renewed
         }
-        guard session.hasRenewalMaterial else {
+        guard session.canRenew(now: now()) else {
             hooks.manualLoginRequired(session)
             return .manualLoginRequired
         }
@@ -12358,7 +12392,7 @@ actor NiuKqiCloudAuth {
         guard session.token == snapshot.token else {
             return session.token.isEmpty ? .transientFailure : .renewed
         }
-        let refresh = snapshot.refreshToken ?? ""
+        let refresh = snapshot.validRefreshToken(now: now()) ?? ""
         var refreshRejected = false
         if !refresh.isEmpty {
             do {
@@ -12368,15 +12402,18 @@ actor NiuKqiCloudAuth {
                     "refresh_token": refresh,
                     "app_id": session.appId,
                 ]))
+                let receivedAt = now()
                 guard let parsed = NiuKqiCloud.oauthToken(from: response.value,
                                                            previousRefreshToken: snapshot.refreshToken,
-                                                           now: now()) else {
+                                                           now: receivedAt) else {
                     return .transientFailure
                 }
                 if !session.applyRenewal(expectedToken: snapshot.token, token: parsed.token,
                                          refreshToken: parsed.refreshToken,
                                          replaceRefreshToken: false,
-                                         expiresAt: parsed.expiresAt) {
+                                         expiresAt: parsed.expiresAt,
+                                         refreshExpiresAt: parsed.refreshExpiresAt,
+                                         accessReceivedAt: receivedAt) {
                     return session.token.isEmpty ? .transientFailure : .renewed
                 }
                 hooks.sessionDidRenew(session)
@@ -12399,15 +12436,18 @@ actor NiuKqiCloudAuth {
                     "scope": "base",
                     "app_id": session.appId,
                 ]))
+                let receivedAt = now()
                 guard let parsed = NiuKqiCloud.oauthToken(from: response.value,
                                                            previousRefreshToken: nil,
-                                                           now: now()) else {
+                                                           now: receivedAt) else {
                     return .transientFailure
                 }
                 if !session.applyRenewal(expectedToken: snapshot.token, token: parsed.token,
                                          refreshToken: parsed.refreshToken,
                                          replaceRefreshToken: true,
-                                         expiresAt: parsed.expiresAt) {
+                                         expiresAt: parsed.expiresAt,
+                                         refreshExpiresAt: parsed.refreshExpiresAt,
+                                         accessReceivedAt: receivedAt) {
                     return session.token.isEmpty ? .transientFailure : .renewed
                 }
                 hooks.sessionDidRenew(session)
@@ -12531,6 +12571,8 @@ enum NiuKqiCloudKeepLogin {
         var refreshToken: String?
         var fallbackAccount: String?
         var fallbackPasswordHash: String?
+        var refreshExpiresAt: Date?
+        var accessReceivedAt: Date?
     }
     static func isEnabled() -> Bool { defaults.object(forKey: option) as? Bool ?? true }
     static func isAutoReloginEnabled() -> Bool {
@@ -12585,16 +12627,19 @@ enum NiuKqiCloudKeepLogin {
         clear()
         guard isEnabled(), !sn.isEmpty, !session.token.isEmpty, session.isUsable() else { return }
         let allowFallback = isAutoReloginEnabled()
+        let snapshot = session.credentials()
         let record = StoredRecord(
-            token: session.token,
+            token: snapshot.token,
             appId: session.appId,
             sn: sn,
             mac: mac,
             overseas: session.region == .overseas,
-            expiry: session.expiresAt,
-            refreshToken: session.refreshToken,
-            fallbackAccount: allowFallback ? session.passwordFallbackAccount : nil,
-            fallbackPasswordHash: allowFallback ? session.passwordFallbackHash : nil
+            expiry: snapshot.expiresAt,
+            refreshToken: snapshot.refreshToken,
+            fallbackAccount: allowFallback ? snapshot.fallbackAccount : nil,
+            fallbackPasswordHash: allowFallback ? snapshot.fallbackPasswordHash : nil,
+            refreshExpiresAt: snapshot.refreshExpiresAt,
+            accessReceivedAt: snapshot.expiresAt == nil ? nil : snapshot.accessReceivedAt
         )
         guard let data = try? JSONEncoder().encode(record) else { return }
         let slot = UUID().uuidString
@@ -12620,10 +12665,11 @@ enum NiuKqiCloudKeepLogin {
             expiresAt: record.expiry,
             refreshToken: record.refreshToken,
             passwordFallbackAccount: autoReloginEnabled ? record.fallbackAccount : nil,
-            passwordFallbackHash: autoReloginEnabled ? record.fallbackPasswordHash : nil
+            passwordFallbackHash: autoReloginEnabled ? record.fallbackPasswordHash : nil,
+            refreshExpiresAt: record.refreshExpiresAt,
+            accessReceivedAt: record.accessReceivedAt
         )
-        guard !session.token.isEmpty,
-              !session.isExpired(now: now) || session.hasRenewalMaterial else { return nil }
+        guard session.isUsable(now: now) else { return nil }
         return (session, record.sn)
     }
     static func restore(mac: String) {
@@ -13120,28 +13166,35 @@ enum NiuKqiCloud {
             expiresAt: parsed.expiresAt,
             refreshToken: parsed.refreshToken,
             passwordFallbackAccount: fallbackAccount,
-            passwordFallbackHash: fallbackPasswordHash
+            passwordFallbackHash: fallbackPasswordHash,
+            refreshExpiresAt: parsed.refreshExpiresAt,
+            accessReceivedAt: now
         )
     }
 
     static func oauthToken(from data: [String: Any], previousRefreshToken: String?,
-                           now: Date) -> (token: String, refreshToken: String?, expiresAt: Date?)? {
+                           now: Date) -> (token: String, refreshToken: String?, expiresAt: Date?,
+                                          refreshExpiresAt: Date?)? {
         let info = data["token"] as? [String: Any] ?? data
-        guard let token = info["access_token"] as? String, !token.isEmpty else { return nil }
+        guard let token = info["access_token"] as? String,
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let returnedRefresh = [info["refresh_token"], info["refreshToken"],
-                               data["refresh_token"]]
+                               data["refresh_token"], data["refreshToken"]]
             .compactMap { $0 as? String }
-            .first { !$0.isEmpty }
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let refresh = returnedRefresh ??
             previousRefreshToken.flatMap { $0.isEmpty ? nil : $0 }
-        let expiresAt = tokenExpiry(from: info, now: now) ??
-            tokenExpiry(from: data, now: now)
-        return (token, refresh, expiresAt)
+        func deadline(_ keys: [String]) -> Date? {
+            tokenExpiry(from: info, keys: keys, now: now) ??
+                tokenExpiry(from: data, keys: keys, now: now)
+        }
+        let expiresAt = deadline(["expires_in", "expiresIn", "expire_in", "token_expires_in", "tokenExpiresIn"])
+        let refreshExpiresAt = refresh == nil ? nil : deadline(["refresh_token_expires_in", "refreshTokenExpiresIn"])
+        return (token, refresh, expiresAt, refreshExpiresAt)
     }
 
-    private static func tokenExpiry(from tokenInfo: [String: Any]?, now: Date) -> Date? {
-        guard let tokenInfo else { return nil }
-        for key in ["expires_in", "expiresIn", "expire_in"] {
+    private static func tokenExpiry(from tokenInfo: [String: Any], keys: [String], now: Date) -> Date? {
+        for key in keys {
             guard let raw = tokenInfo[key] else { continue }
             let seconds: Double?
             if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
@@ -13151,7 +13204,7 @@ enum NiuKqiCloud {
             } else {
                 seconds = nil
             }
-            guard let seconds, seconds.isFinite, seconds > 0 else { continue }
+            guard let seconds, seconds.isFinite, seconds >= 0.001 else { continue }
             return now.addingTimeInterval(min(seconds, 31_536_000))
         }
         return nil
@@ -14018,7 +14071,9 @@ enum NiuKqiCloud {
         var renewalAttempted = false
         var proactiveTransient = false
         if NiuKqiCloudAuth.needsProactiveRefresh(session, now: startedAt, leeway: leeway) {
-            if session.hasRenewalMaterial {
+            let snapshot = session.credentials()
+            if snapshot.validRefreshToken(now: startedAt) != nil ||
+                (session.isExpired(now: startedAt) && snapshot.canRenew(now: startedAt)) {
                 renewalAttempted = true
                 let outcome = await NiuKqiCloudAuth.shared.renew(
                     session: session,
@@ -14049,7 +14104,7 @@ enum NiuKqiCloud {
             return try await transport(base.withToken(tokenUsed)).value
         } catch {
             if NiuKqiCloudAuth.isAuthLoss(error), !renewalAttempted,
-               session.hasRenewalMaterial {
+               session.canRenew(now: now()) {
                 let outcome = await NiuKqiCloudAuth.shared.renew(
                     session: session,
                     failedToken: tokenUsed,
@@ -14080,7 +14135,7 @@ enum NiuKqiCloud {
                 if proactiveTransient {
                     throw NiuKqiError.message(NiuBLECL("暂时无法刷新小牛云登录，原凭据已保留。"))
                 }
-                if !renewalAttempted, !session.hasRenewalMaterial {
+                if !renewalAttempted, !session.canRenew(now: now()) {
                     hooks.manualLoginRequired(session)
                     throw NiuKqiError.authRequired(NiuBLECL("小牛云登录已失效，请重新登录账号。"))
                 }

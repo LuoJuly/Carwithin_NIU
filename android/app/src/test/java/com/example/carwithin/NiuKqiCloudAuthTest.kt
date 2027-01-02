@@ -293,6 +293,160 @@ class NiuKqiCloudAuthTest {
     }
 
     @Test
+    fun niuLoginReadsIndependentDeadlinesInBothRegionsAndKeepsLegacyAliases() {
+        for (region in NiuKqiRegion.entries) {
+            fun login(data: JSONObject) = NiuKqiCloud.parseLoginSession(data, region, "test", nowBase)!!
+            val data = tokenData("access", "refresh").put("refresh_token_expires_in", " 7200 ")
+            data.getJSONObject("token").put("token_expires_in", 3600)
+            val session = login(data)
+            assertEquals(nowBase + 3_600_000L, session.expiresAt)
+            val deadline = nowBase + 7_200_000L
+            assertEquals(deadline, session.authState.snapshot().refreshExpiresAt)
+            assertEquals(deadline, session.copyForNewBinding().authState.snapshot().refreshExpiresAt)
+            assertTrue(session.isUsable(deadline - 1))
+            assertFalse(session.isUsable(deadline))
+            assertFalse(NiuKqiCloudAuth.needsProactiveRefresh(session, nowBase + 3_539_999L, 60_000L))
+            assertTrue(NiuKqiCloudAuth.needsProactiveRefresh(session, nowBase + 3_540_000L, 60_000L))
+
+            val flat = JSONObject().put("access_token", "access").put("refreshToken", "refresh")
+                .put("tokenExpiresIn", "1800").put("refreshTokenExpiresIn", 7200)
+            assertEquals(nowBase + 1_800_000L, login(flat).expiresAt)
+            assertEquals(deadline, login(flat).authState.snapshot().refreshExpiresAt)
+            for (key in listOf("expires_in", "expiresIn", "expire_in")) {
+                val legacy = tokenData("access", "refresh")
+                legacy.getJSONObject("token").put(key, 3600).put("token_expires_in", 10)
+                assertEquals(session.expiresAt, login(legacy).expiresAt)
+            }
+            for (bad in listOf(0, -1, true, "NaN", "Infinity", "", JSONObject.NULL)) {
+                val malformed = tokenData("access", "refresh")
+                malformed.getJSONObject("token").put("token_expires_in", bad).put("refresh_token_expires_in", bad)
+                assertEquals(Long.MAX_VALUE, login(malformed).expiresAt)
+                assertNull(login(malformed).authState.snapshot().refreshExpiresAt)
+                assertEquals(session.expiresAt, login(malformed.put("token_expires_in", 3600)).expiresAt)
+            }
+            val refreshOnly = login(tokenData("access", "refresh").put("refresh_token_expires_in", 10))
+            assertEquals(Long.MAX_VALUE, refreshOnly.expiresAt)
+            assertTrue(refreshOnly.isUsable(nowBase + 11_000L))
+            assertFalse(refreshOnly.canRenew(nowBase + 11_000L))
+            assertNull(login(tokenData("access").put("refresh_token_expires_in", 7200)).authState.snapshot().refreshExpiresAt)
+        }
+    }
+
+    @Test
+    fun renewalDoesNotResetAnUnchangedRefreshDeadlineOrCarryItOverToANewToken() {
+        val session = NiuKqiCloudSession(
+            "old", NiuKqiRegion.DOMESTIC, "test", nowBase, refreshToken = "first",
+            refreshExpiresAt = nowBase + 7_200_000L,
+        )
+        val hooks = RecordingHooks()
+        var step = 0
+        var clock = nowBase
+        val transport = FakeTransport { req ->
+            if (req.method == "GET") return@FakeTransport JSONObject().put("ok", true)
+            assertEquals("refresh_token", req.form?.get("grant_type"))
+            val response = when (++step) {
+                1 -> tokenData("access-1")
+                2 -> tokenData("access-2", "second")
+                3 -> tokenData("access-3", "third").put("refresh_token_expires_in", 7200)
+                else -> error("unexpected renewal")
+            }
+            response.getJSONObject("token").put("token_expires_in", "600")
+            response
+        }
+        for (expected in listOf(nowBase + 7_200_000L, null, nowBase + 8_400_000L)) {
+            NiuKqiCloudAuth.authenticatedRead(session, readRequest(session), transport, { clock }, hooks = hooks)
+            assertEquals(clock + 600_000L, session.expiresAt)
+            assertEquals(expected, session.authState.snapshot().refreshExpiresAt)
+            clock += 600_000L
+        }
+        assertEquals(3, hooks.renewed.size)
+        session.clearRenewalMaterial()
+        assertNull(session.authState.snapshot().refreshExpiresAt)
+    }
+
+    @Test
+    fun shortLifetimesDoNotRenewOnEveryReadButStillHonorRejectionAndExpiry() {
+        val data = tokenData("initial", "refresh").put("token_expires_in", 60)
+        val session = NiuKqiCloud.parseLoginSession(data, NiuKqiRegion.DOMESTIC, "test", nowBase)!!
+            .copyForNewBinding()
+        val hooks = RecordingHooks()
+        val transport = FakeTransport { req ->
+            if (req.method == "POST") {
+                assertEquals("refresh_token", req.form?.get("grant_type"))
+                tokenData("renewed-${hooks.renewed.size}", expiresIn = 30)
+            } else {
+                if (req.token == "renewed-0") throw NiuKqiCloudError("unauthorized", httpCode = 401)
+                JSONObject().put("ok", true)
+            }
+        }
+        fun read(seconds: Long) = NiuKqiCloudAuth.authenticatedRead(
+            session, readRequest(session), transport, { nowBase + seconds * 1000L }, hooks = hooks,
+        )
+        for (offset in listOf(0L, 1L, 59L)) assertTrue(read(offset).getBoolean("ok"))
+        assertTrue(hooks.renewed.isEmpty())
+        // The first token expires at 60s. Reject the first renewed token on a later read.
+        val expireOnly = FakeTransport { req ->
+            if (req.method == "GET") JSONObject().put("ok", true)
+            else tokenData("renewed-0", expiresIn = 30)
+        }
+        NiuKqiCloudAuth.authenticatedRead(
+            session, readRequest(session), expireOnly, { nowBase + 60_000L }, hooks = hooks,
+        )
+        assertEquals(listOf("POST", "GET"), expireOnly.requests.map { it.method })
+        assertTrue(read(61).getBoolean("ok"))
+        assertEquals(listOf("GET", "POST", "GET"), transport.requests.takeLast(3).map { it.method })
+        assertTrue(read(62).getBoolean("ok"))
+        assertEquals(2, hooks.renewed.size)
+    }
+
+    @Test
+    fun explicitAuthLossWithAnExpiredRefreshRequiresManualLoginWithoutAnotherPost() {
+        val session = NiuKqiCloudSession(
+            "access", NiuKqiRegion.DOMESTIC, "test", refreshToken = "expired", refreshExpiresAt = nowBase,
+        )
+        val hooks = RecordingHooks()
+        val transport = FakeTransport { throw NiuKqiCloudError("unauthorized", cloudStatus = 1131) }
+        assertManual(failure {
+            NiuKqiCloudAuth.authenticatedRead(session, readRequest(session), transport, { nowBase }, hooks = hooks)
+        })
+        assertEquals(listOf("GET"), transport.requests.map { it.method })
+        assertEquals(1, hooks.manual.size)
+    }
+
+    @Test
+    fun expiredRefreshIsNotSubmittedAndDoesNotShortenAccessOrTriggerEarlyPasswordLogin() {
+        for (fallback in listOf(false, true)) {
+            val session = NiuKqiCloudSession(
+                "access", NiuKqiRegion.OVERSEAS, "test", nowBase + 10_000L, refreshToken = "expired",
+                fallbackAccount = "owner@example.test".takeIf { fallback },
+                fallbackPasswordHash = hash.takeIf { fallback }, refreshExpiresAt = nowBase,
+            )
+            val hooks = RecordingHooks()
+            val transport = FakeTransport { req ->
+                if (req.method == "GET") JSONObject().put("ok", true)
+                else {
+                    assertEquals("password", req.form?.get("grant_type"))
+                    tokenData("new", "new-refresh").put("refresh_token_expires_in", 7200)
+                }
+            }
+            fun readAt(now: Long) = NiuKqiCloudAuth.authenticatedRead(
+                session, readRequest(session), transport, { now }, hooks = hooks,
+            )
+            assertTrue(readAt(nowBase).getBoolean("ok"))
+            assertEquals(listOf("GET"), transport.requests.map { it.method })
+            if (fallback) {
+                assertTrue(readAt(nowBase + 10_000L).getBoolean("ok"))
+                assertEquals(listOf("GET", "POST", "GET"), transport.requests.map { it.method })
+                assertEquals(nowBase + 7_210_000L, session.authState.snapshot().refreshExpiresAt)
+            } else {
+                assertManual(failure { readAt(nowBase + 10_000L) })
+                assertEquals(1, transport.requests.size)
+                assertEquals(1, hooks.manual.size)
+            }
+        }
+    }
+
+    @Test
     fun loginParsingKeepsRefreshAndMissingOrZeroExpiryDoesNotExpireImmediately() {
         val zero = NiuKqiCloud.parseLoginSession(
             tokenData("access", "refresh", expiresIn = 0),
@@ -963,6 +1117,16 @@ class NiuKqiCloudAuthTest {
             fallbackPasswordHash = hash,
         )
         assertEquals(record, NiuKqiLoginRecordCodec.decode(NiuKqiLoginRecordCodec.encode(record)))
+        val timed = record.copy(refreshExpiresAt = nowBase + 7_200_000L)
+        val encoded = NiuKqiLoginRecordCodec.encode(timed)
+        assertEquals(timed, NiuKqiLoginRecordCodec.decode(encoded))
+        for (variant in listOf(record, timed)) {
+            val short = variant.copy(expiresAt = nowBase + 60_000L, accessReceivedAt = nowBase)
+            assertEquals(short, NiuKqiLoginRecordCodec.decode(NiuKqiLoginRecordCodec.encode(short)))
+        }
+        assertNull(NiuKqiLoginRecordCodec.decode(encoded.copyOf(encoded.size - 1)))
+        assertNull(NiuKqiLoginRecordCodec.decode(encoded + 0.toByte()))
+        assertNull(NiuKqiLoginRecordCodec.decode(NiuKqiLoginRecordCodec.encode(record) + 9.toByte()))
         val withoutFallback = record.copy(fallbackAccount = null, fallbackPasswordHash = null)
         val decoded = NiuKqiLoginRecordCodec.decode(NiuKqiLoginRecordCodec.encode(withoutFallback))
         assertEquals(withoutFallback, decoded)
