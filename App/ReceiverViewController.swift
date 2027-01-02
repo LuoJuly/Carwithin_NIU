@@ -14653,7 +14653,7 @@ extension ReceiverViewController {
         }
         if !projectionStyle.standalone && (!usesLocalIndependentNiuSource || NiuIndependentSettings.sourceMode() == .liveMap) {
             for row in carPlayModeRows {
-                rows.append(row.searchable("Ultra", CWL("仪表布局"), CWL("主题库"), CWL("胎压"), CWL("地图来源")))
+                rows.append(row.searchable("Ultra", CWL("仪表布局"), CWL("主题库"), CWL("胎压"), CWL("地图来源"), CWL("纯地图")))
             }
             if !usesLocalIndependentNiuSource || standaloneUltraMap {
                 rows.append(.page(CWL("手机与仪表显示"), icon: ("rectangle.on.rectangle", .systemTeal), detail: { [unowned self] in
@@ -23693,6 +23693,8 @@ private struct CarPlayModePicker: View {
     @State private var saved = Set(UltraTheme.assets.filter(\.isSaved).map(\.id))
     @State private var libraryOpen = UltraPreferences.load() == nil
     @AppStorage(UltraProportion.key) private var proportion: UltraProportion = .golden
+    @AppStorage(UltraDisplayOptions.mapOnlyKey) private var mapOnly = false
+    @State private var mapOnlyPreview: CGImage?
     @AppStorage(UltraDisplayOptions.bottomKey) private var showPressure = true
     @AppStorage(UltraDisplayOptions.singlePowerKey) private var singlePower = false
     @AppStorage(NiuDashPreferences.cloudSocKey) private var cloudSoc: Bool = true
@@ -23703,7 +23705,7 @@ private struct CarPlayModePicker: View {
 
     private var displayOptions: UltraDisplayOptions {
         .init(center: centerReading, track: track, limit: limit, temperature: temperature,
-              ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower)
+              ambient: ambient, bottomPressure: showPressure, proportion: proportion, singlePower: singlePower, mapOnly: mapOnly)
     }
 
     private struct DockPreview: UIViewRepresentable {
@@ -23837,6 +23839,21 @@ private struct CarPlayModePicker: View {
     }
     private var mapSourceSection: some View {
         Section {
+            Toggle(isOn: $mapOnly) {
+                Label(CWL("纯地图"), systemImage: "map.fill")
+            }
+            if mapOnly {
+                Text(CWL("仪表屏隐藏表盘、底栏和音乐卡片。关闭后恢复原布局。"))
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .task(id: output) {
+                        let image = await UltraThemePreviewRenderer.shared.mapOnlySnapshot(output: output)
+                        if !Task.isCancelled { mapOnlyPreview = image }
+                    }
+                if let mapOnlyPreview {
+                    Image(decorative: mapOnlyPreview, scale: 1)
+                        .resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
             Picker(selection: Binding(get: { mapSource }, set: { source in
                 guard !sourceLocked, source != mapSource else { return }
                 mapSource = source
@@ -23873,7 +23890,9 @@ private struct CarPlayModePicker: View {
             Text(CWL("仪表地图"))
         } footer: {
             if mapSource == .independent {
-                Text(CWL("独立地图使用手机定位，保留仪表表盘。小牛独立投屏无需启动 CarPlay。"))
+                if !mapOnly {
+                    Text(CWL("独立地图使用手机定位，保留仪表表盘。小牛独立投屏无需启动 CarPlay。"))
+                }
             } else {
                 Text(CWL("主屏状态栏通过申请画面比例调整，实际位置由 CarPlay 决定。"))
                 Text(CWL("智能切换优先显示副屏地图，持续黑屏或缺帧时显示主屏，副屏恢复后自动切回。手机或车机选择副屏时，会单独申请副屏视频。"))
@@ -24294,6 +24313,8 @@ private struct CarPlayModePicker: View {
             }
             if selection == .ultra && supportsUltra {
                 mapSourceSection
+            }
+            if selection == .ultra && supportsUltra && !mapOnly {
                 if mapSource != .independent {
                     Section {
                         Picker(CWL("仪表中间内容"), selection: $centerContent) {

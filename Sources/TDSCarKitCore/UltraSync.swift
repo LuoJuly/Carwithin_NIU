@@ -293,7 +293,14 @@ struct UltraPanel: Sendable {
         size = CGSize(width: w, height: h)
         let gold = options.proportion == .golden
         let single = layout.name.hasPrefix("Single")
-        media = layout.name == "MapsMedia"
+        media = options.mapOnly || layout.name == "MapsMedia"
+        if options.mapOnly {
+            map = CGRect(origin: .zero, size: canvasSize)
+            left = .zero
+            right = nil
+            footer = nil
+            return
+        }
         let bar: CGFloat = options.bottomPressure ? max(22, min(h*0.125, w*0.056).rounded()) : 0
         if media {
             // Keep the navigation marker near the lower quarter clear of the readings.

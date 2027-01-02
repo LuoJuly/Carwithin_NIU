@@ -177,15 +177,15 @@ internal fun ultraViewport(map: UltraBox, width: Int, height: Int, options: Ultr
     val source = ultraMapSource(map, width, height, options, detected, innerBoundary)
     val fit = map.place(source.w.toInt(), source.h.toInt(), options.independentMap || options.fill)
     // Video alignment can leave a fractional seam after the menu is removed.
-    val snapMedia = options.style == UltraStyle.MEDIA && !options.independentMap && !options.fill &&
+    val snapMedia = options.fullMap && !options.independentMap && !options.fill &&
         map.fitError(fit, outputScaleX) <= 1f
     val snapTwin = options.mapMode.adaptive && !options.style.single &&
-        options.style != UltraStyle.MEDIA && abs(fit.w - map.w) <= 1f && abs(fit.h - map.h) <= 1f
+        !options.fullMap && abs(fit.w - map.w) <= 1f && abs(fit.h - map.h) <= 1f
     val destination = if (snapMedia || snapTwin) map else fit
     // Round the visible image even if the host returns a letterboxed aspect.
     val window = if (options.independentMap || options.fill) map else destination
     // Match UltraSync.swift: 56 points in a 600×480 twin or 600×600 single zone.
-    val radius = if (options.style == UltraStyle.MEDIA) 0f else
+    val radius = if (options.fullMap) 0f else
         56f * min(window.w / 600f, window.h / (if (options.style.single) 600f else 480f))
     return UltraViewport(window, source, destination, width, height, radius, snapMedia, touchBottom)
 }

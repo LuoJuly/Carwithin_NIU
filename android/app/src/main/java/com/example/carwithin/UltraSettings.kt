@@ -107,11 +107,16 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
         }
         UltraNote("手机和车机可以独立切换。")
     }
-    Group {
+    if (!options.mapOnly) Group {
         Setting(SettingsSymbols.Speedometer, ultraBlue, "Ultra 表盘", options.style.title,
             subtitle = "主题库、布局、读数与配色", onClick = theme)
     }
     Group("仪表地图") {
+        Setting(SettingsSymbols.Map, ultraBlue, "纯地图", trailing = {
+            NiuSwitch(options.mapOnly, { change(options.copy(mapOnly = it)) })
+        })
+        if (options.mapOnly) UltraNote("仪表屏隐藏表盘、底栏和音乐卡片。关闭后恢复原布局。")
+        Rule()
         UltraNote(if (sourceLocked) "停止投屏后可切换" else "切换仪表地图来源也会改变首页的画面来源。")
         UltraPicker("仪表地图来源", if (sourceLocked) listOf(options.independentMap) else listOf(false, true), options.independentMap,
             { if (it) "独立地图" else "CarLife 主屏导航" }) {
@@ -127,13 +132,17 @@ internal fun UltraSettings(service: ProjectionService, state: ProjectionState, o
                 service.ultraIndependentFrame(options).size
             }
             UltraNote(NiuLoc.template("目标画布 {1}×{2}", size.first, size.second))
-            if (localMap) UltraNote("首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。")
-            else UltraNote("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。")
-        } else {
-            UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
-                change(options.copy(music = it))
+            if (!options.mapOnly) {
+                if (localMap) UltraNote("首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。")
+                else UltraNote("独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。")
             }
-            Rule()
+        } else {
+            if (!options.mapOnly) {
+                UltraPicker("仪表中间内容", listOf(false,true), options.music, { if (it) "音乐控制" else "CarLife 主屏导航" }) {
+                    change(options.copy(music = it))
+                }
+                Rule()
+            }
             if (options.mapMode.adaptive) {
                 UltraPicker("主屏布局", UltraBarLayout.entries, options.barLayout, { it.title }) {
                     change(options.copy(barLayout = it))
@@ -200,8 +209,7 @@ private fun UltraCropControl(options: UltraOptions, preview: Pair<Int, Int>, tar
     val manual = options.menuPercent in 4..28
     val w = report?.width?.takeIf { it > 0 } ?: target.first
     val h = report?.height?.takeIf { it > 0 } ?: target.second
-    val map = ultraLayout(preview.first.toFloat(), preview.second.toFloat(), options.pressure,
-        options.style, options.proportion).videoMap
+    val map = options.layout(preview.first.toFloat(), preview.second.toFloat()).videoMap
     val estimated = ultraMapSource(map, w, h, options.copy(menuPercent = 0), report?.edge, report?.pixels ?: 0)
     val autoPercent = (UltraCropReport.from(w, h, estimated).pixels * 100f / minOf(w, h)).roundToInt().coerceIn(4, 28)
     UltraPicker("裁切比例", listOf(false, true), manual, { if (it) "手动" else "自动计算" }) {
@@ -436,7 +444,7 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
             val w = (size.first * scale).toInt().coerceAtLeast(1)
             val h = (size.second * scale).toInt().coerceAtLeast(1)
             val source = withContext(Dispatchers.Default) {
-                val layout = ultraLayout(w.toFloat(), h.toFloat(), options.pressure, options.style, options.proportion)
+                val layout = options.layout(w.toFloat(), h.toFloat())
                 previewRoute(layout, BitmapFactory.decodeResource(service.resources, R.drawable.carwithin_test_route))
             }
             val renderer = UltraRenderer().also {
@@ -451,6 +459,7 @@ private fun UltraPreview(service: ProjectionService, state: ProjectionState, opt
             }
             frame = withContext(Dispatchers.Default) { sampleImage() }
             caption = "布局示例"
+            if (options.mapOnly) return@LaunchedEffect
             val file = options.archive?.file(service) ?: return@LaunchedEffect
             if (!file.isFile) return@LaunchedEffect
             caption = "正在加载原厂主题"

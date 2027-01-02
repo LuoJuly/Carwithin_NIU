@@ -8,6 +8,28 @@ class UltraMapTest {
     private val defaults = UltraOptions(enabled = true, quality = UltraQuality.HD)
     private val map = UltraBox(275f, 68f, 250f, 200f) // Fixed decoder fixture.
 
+    @Test fun mapOnlyRestoresPreviousLayoutAndUnlocksBottomTouches() {
+        assertFalse(defaults.mapOnly)
+        for (style in UltraStyle.entries) {
+            val previous = defaults.copy(style = style, pressure = true, music = true, mapMode = UltraMapMode.FULL)
+            val options = previous.copy(mapOnly = true)
+            val layout = options.layout(800f, 260f)
+            assertFalse(options.showMusic)
+            assertEquals(UltraBox(0f, 0f, 800f, 260f), layout.map)
+            assertEquals(layout.videoMap, layout.map)
+            assertEquals(1f, layout.mapFraction, 0f)
+            assertNull(layout.footer)
+            assertEquals(0f, layout.left.w + layout.right.w, 0f)
+            val view = ultraViewport(layout.videoMap, 800, 260, options, null, touchBottom = layout.map.h)
+            assertEquals(0f, view.cornerRadius, 0f)
+            assertNotNull(view.touch(400f, 259f))
+            val local = options.withMapSource(true)
+            assertEquals(ultraIndependentFrame(800f, 260f, local, true),
+                ultraIndependentFrame(800f, 260f, local, false))
+            assertEquals(previous, options.copy(mapOnly = false))
+        }
+    }
+
     @Test fun mediaPaddingPreservesNavigationAndRejectsEdgeTouches() {
         val options = defaults.copy(style = UltraStyle.MEDIA, pressure = true)
         for (width in listOf(800f, 640f)) {

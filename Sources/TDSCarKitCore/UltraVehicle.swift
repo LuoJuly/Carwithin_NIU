@@ -61,6 +61,9 @@ struct UltraDisplayOptions: Equatable, Sendable {
     var bottomPressure = true
     var proportion: UltraProportion = .golden
     var singlePower = false
+    var mapOnly = false
+
+    static let mapOnlyKey = "ultra.mapOnly"
 
     static let singlePowerKey = "ultra.singlePower"
     func showsPower(_ layoutName: String) -> Bool {
@@ -80,7 +83,8 @@ struct UltraDisplayOptions: Equatable, Sendable {
              ambient: Ambient(rawValue: d.string(forKey: ambientKey) ?? "") ?? .front,
              bottomPressure: d.object(forKey: bottomKey) as? Bool ?? true,
              proportion: UltraProportion(rawValue: d.string(forKey: UltraProportion.key) ?? "") ?? .golden,
-             singlePower: d.bool(forKey: singlePowerKey))
+             singlePower: d.bool(forKey: singlePowerKey),
+             mapOnly: d.bool(forKey: mapOnlyKey))
     }
 }
 

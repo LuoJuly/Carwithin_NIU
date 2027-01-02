@@ -18,6 +18,7 @@ internal object NiuLocTable064 {
         "同车重新授权或仪表地址复核失败，请手动重连" to "Could not reauthorize the vehicle or verify the cluster address. Reconnect manually.",
         "地图来源" to "Map source",
         "纯地图" to "Map Only",
+        "仪表屏隐藏表盘、底栏和音乐卡片。关闭后恢复原布局。" to "Hide gauges, the bottom strip and music cards on the instrument screen. Turn off to restore your layout.",
         "首页自动切换到地图，无需启动 CarLife。选择仪表屏可保留 Ultra 表盘。" to "Home switches to Map without starting CarLife. Choose Cluster to keep the Ultra gauges.",
         "独立地图只替换仪表地图区域，使用手机定位和所选清晰度，无需裁切。主屏保持完整。" to "Independent Map uses the phone’s location and selected resolution in the cluster map area only. No menu is cropped. The main screen stays intact.",
         "等待定位和地图，请确认定位权限已开启" to "Waiting for map. Check location access.",

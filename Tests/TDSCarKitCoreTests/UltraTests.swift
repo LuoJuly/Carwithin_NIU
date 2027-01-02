@@ -301,6 +301,34 @@ final class UltraTests: XCTestCase {
         }
     }
 
+    func testMapOnlyUsesWholeCanvasAndRestoresGauges() throws {
+        let name = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let original = UltraDisplayOptions.load(prefs)
+        XCTAssertFalse(original.mapOnly)
+        prefs.set(true, forKey: UltraDisplayOptions.mapOnlyKey)
+        let options = UltraDisplayOptions.load(prefs)
+        XCTAssertTrue(options.mapOnly)
+        let size = CGSize(width: 800, height: 260)
+        for style in ["MapsMedia", "SingleDigiRing", "DigiRing"] {
+            let layout = UltraLayout(id: "c", name: style, active: [:], palettes: [])
+            let panel = UltraPanel(layout, output: size, options: options)
+            XCTAssertEqual(panel.map, CGRect(origin: .zero, size: size))
+            XCTAssertEqual(panel.videoMap, panel.map)
+            XCTAssertEqual(panel.visibleMapFraction, 1)
+            XCTAssertTrue(panel.left.isEmpty)
+            XCTAssertNil(panel.right)
+            XCTAssertNil(panel.footer)
+            let hit = UltraMapHit(canvas: size, window: panel.videoMap, source: panel.map,
+                                  decoded: size, radius: 0, interactiveBounds: panel.map)
+            XCTAssertNotNil(hit.point(x: 0.5, y: 0.99, view: .cluster, browser: false))
+            XCTAssertFalse(UltraPanel(layout, output: size, options: original).left.isEmpty)
+        }
+        prefs.set(false, forKey: UltraDisplayOptions.mapOnlyKey)
+        XCTAssertEqual(UltraDisplayOptions.load(prefs), original)
+    }
+
     func testMapsMediaStripSpansFullWidthOverFullHeightVideo() {
         let layout = UltraLayout(id: "c", name: "MapsMedia", active: [:], palettes: [])
         for size in [CGSize(width: 640, height: 260), CGSize(width: 800, height: 260),

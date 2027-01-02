@@ -185,7 +185,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
             canvas.restore()
         }
         return UltraHit(cluster,main,logicalW,height.toFloat(),if (options.independentMap) null else viewport,
-            if (options.music && cluster != null) layout.map else null).also { if (!phone) vehicleHit = it }
+            if (options.showMusic && cluster != null) layout.map else null).also { if (!phone) vehicleHit = it }
     }
 
     // Sample the actual map, including mirrored CarPlay and the offline route.
@@ -214,7 +214,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
 
     fun draw(canvas: Canvas, mainPicture: Bitmap, width: Int, height: Int, logicalW: Float = width.toFloat()) {
         val picture = if (options.independentMap) localMap else mainPicture
-        if (options.style == UltraStyle.MEDIA) updateStrip(picture)
+        if (!options.mapOnly && options.style == UltraStyle.MEDIA) updateStrip(picture)
         val cached = background
         val layer = if (cached != null && cached.width == width && cached.height == height) cached
         else Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
@@ -223,18 +223,19 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         }
         if (logicalWidth != logicalW || cachedOptions != options || cachedReadings != readings || cachedFactory !== factory) {
             logicalWidth = logicalW
-            layout = ultraLayout(logicalW, height.toFloat(), options.pressure, options.style, options.proportion)
-            val base = Canvas(layer)
-            base.drawColor(if (options.style == UltraStyle.MEDIA) Color.TRANSPARENT else Color.BLACK,
-                PorterDuff.Mode.SRC)
-            base.scale(width / logicalW, 1f)
-            if (options.style == UltraStyle.MEDIA) {
-                media(base, layout.left)
-            } else {
-                gauge(base, layout.left, true)
-                if (!options.style.single) gauge(base, layout.right, false)
+            layout = options.layout(logicalW, height.toFloat())
+            if (!options.mapOnly) {
+                val base = Canvas(layer)
+                base.drawColor(if (options.fullMap) Color.TRANSPARENT else Color.BLACK, PorterDuff.Mode.SRC)
+                base.scale(width / logicalW, 1f)
+                if (options.fullMap) {
+                    media(base, layout.left)
+                } else {
+                    gauge(base, layout.left, true)
+                    if (!options.style.single) gauge(base, layout.right, false)
+                    layout.footer?.let { pressure(base, it, false) }
+                }
             }
-            if (options.style != UltraStyle.MEDIA) layout.footer?.let { pressure(base, it, false) }
             cachedOptions = options
             cachedFactory = factory
             cachedReadings = readings
@@ -243,7 +244,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         target.set(0f, 0f, width.toFloat(), height.toFloat())
         if (picture == null) {
             canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(layer, null, target, video)
+            if (!options.mapOnly) canvas.drawBitmap(layer, null, target, video)
             canvas.save()
             canvas.scale(width / logicalW, 1f)
             val b = layout.map
@@ -252,7 +253,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
             canvas.restore()
             return
         }
-        val media = options.style == UltraStyle.MEDIA
+        val media = options.fullMap
         if (!media) canvas.drawBitmap(layer, null, target, video)
         if (viewport?.width != picture.width || viewport?.height != picture.height) {
             val view = ultraViewport(layout.videoMap, picture.width, picture.height, options, detected, innerBoundary,
@@ -268,8 +269,8 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
         }
         canvas.save()
         canvas.scale(width / logicalW, 1f)
-        if (!options.music || media) drawMap(canvas, picture)
-        if (options.music) {
+        if (!options.showMusic || media) drawMap(canvas, picture)
+        if (options.showMusic) {
             val b = layout.map
             val r = min(b.h,b.w)*.09f
             solid(0xff132637.toInt())
@@ -292,7 +293,7 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
             }
         }
         canvas.restore()
-        if (media) canvas.drawBitmap(layer, null, target, video)
+        if (media && !options.mapOnly) canvas.drawBitmap(layer, null, target, video)
     }
 
     private fun drawMap(canvas: Canvas, picture: Bitmap) {
@@ -329,8 +330,8 @@ internal class UltraRenderer(private val onDock: (UltraDockMeasurement, Int) -> 
                 videoRect.centerY()-mapSource.centerY()*fitScale)
         }
         checkNotNull(mapPaint.shader).setLocalMatrix(mapMatrix)
-        if (options.style == UltraStyle.MEDIA) {
-            // Use the same full-resolution map under the translucent strip.
+        if (options.fullMap) {
+            // Extend the full-resolution picture to the edges of the display.
             extendMapEdges(canvas, picture)
             canvas.drawRect(mapWindow, mapPaint)
             return

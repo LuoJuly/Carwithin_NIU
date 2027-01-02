@@ -1126,7 +1126,7 @@ class ProjectionService : Service() {
         // Preserve the original rounded request until there is a reliable observation.
         val (w, h) = if (measurement != null) niuDashLogicalSize(output.width, output.height, output.compensation)
             else output.previewSize().let { it.first.toFloat() to it.second.toFloat() }
-        val map = ultraLayout(w, h, options.pressure, options.style, options.proportion).videoMap
+        val map = options.layout(w, h).videoMap
         return ultraCanvasSizes(map, options, measurement, output.width / w)
     }
 

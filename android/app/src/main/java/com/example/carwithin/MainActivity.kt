@@ -2763,7 +2763,7 @@ class MainActivity : ComponentActivity() {
             if (carLife) add(SettingsLink("CarLife 设置", Page.CARLIFE_OPTIONS, SettingsSymbols.Car, Blue,
                 keywords = listOf("本机车联组件", "高德完整地图", "画布分辨率", "源帧率")))
             if (canShowUltra) add(SettingsLink("手机与仪表显示", Page.CARLIFE_MODE, SettingsSymbols.Screens, IconTeal, ultra.title,
-                listOf("CarLife 模式", "Ultra", "仪表地图来源", "手机画面", "车机输出")))
+                listOf("CarLife 模式", "Ultra", "仪表地图来源", "纯地图", "手机画面", "车机输出")))
             if (canShowUltra && ultra.enabled) add(SettingsLink("Ultra 表盘", Page.ULTRA_THEME, SettingsSymbols.Speedometer, Blue,
                 keywords = listOf("主题库", "仪表布局", "量程与仪表读数", "底部显示胎压", "仪表配色")))
             if (state.model.supportsVehicleBle) add(SettingsLink("车辆配对", Page.VEHICLES, SettingsSymbols.VehiclePairing, Blue))

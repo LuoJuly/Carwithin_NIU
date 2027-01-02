@@ -314,6 +314,11 @@ final class UltraCompositor: @unchecked Sendable {
 
     private func instrumentsForFrame(_ state: UltraDashboard.Snapshot, now: Double)
         -> (drawing: UltraDashboard.Drawing, theme: UltraTheme?, image: CIImage?) {
+        if state.drawing.options.mapOnly {
+            active = nil
+            candidate = nil
+            return (state.drawing, state.theme, nil)
+        }
         if active == nil || state.theme?.archiveID == nil && active?.engine != nil {
             active = Slot(state)
         }
@@ -383,11 +388,12 @@ final class UltraCompositor: @unchecked Sendable {
         let native = frame?.image
         let plan = drawing.map { UltraPanel($0.selection.layout, output: dashboard.output, options: $0.options) }
         let independent = input.source == .independent
-        let currentTrack = drawing == nil || independent ? nil : cluster.currentTrack()
+        let mapOnly = drawing?.options.mapOnly == true
+        let currentTrack = drawing == nil || independent || mapOnly ? nil : cluster.currentTrack()
         // The music card covers only the upper area in MapsMedia. Keep the
         // same live image under the strip even if there is no 111 stream.
         let mayMirror = input.source.usesMainVideo && center != nil && drawing != nil &&
-            (input.source == .main || cluster.mode != .turn) &&
+            (input.source == .main || mapOnly || cluster.mode != .turn) &&
             (currentTrack == nil || plan?.media == true)
         let mirror: Bool
         if mayMirror {
@@ -450,9 +456,9 @@ final class UltraCompositor: @unchecked Sendable {
         guard let view = phoneOnly ? UltraView.cluster : requested.resolved(main: center != nil, cluster: hasPanel) else { return }
         let track = currentTrack
         let clusterVideo = independent ? input.frame : (mirror ? center : panel)
-        let card = independent || drawing == nil || track != nil ? nil : cluster.layer()
+        let card = independent || mapOnly || drawing == nil || track != nil ? nil : cluster.layer()
         let previousNight = nightStrip
-        if plan?.media == true {
+        if plan?.media == true && !mapOnly {
             if let clusterVideo {
                 if now >= nextLightProbe {
                     nextLightProbe = now + 0.5
@@ -493,7 +499,7 @@ final class UltraCompositor: @unchecked Sendable {
             canvas = Self.fit(CIImage(cvPixelBuffer: center), in: box).composited(over: canvas)
         }
         if changed {
-            if let drawing, let plan, let raw = native ?? UltraDashboard.render(drawing, theme: frame?.theme) {
+            if !mapOnly, let drawing, let plan, let raw = native ?? UltraDashboard.render(drawing, theme: frame?.theme) {
                 overlay = Self.arranged(raw, drawing: drawing, plan: plan, nightStrip: nightStrip)
             } else { overlay = nil }
             previousScene = native
@@ -815,6 +821,12 @@ private final class LocalInstrumentScene: @unchecked Sendable {
 actor UltraThemePreviewRenderer {
     static let shared = UltraThemePreviewRenderer()
     private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func mapOnlySnapshot(output: CGSize) -> CGImage? {
+        let rect = CGRect(origin: .zero, size: UltraPanel.canvasSize(for: output))
+        guard let map = previewMap(in: rect, visibleSize: rect.size) else { return nil }
+        return context.createCGImage(map, from: rect)
+    }
 
     // The fixed 345×255 Bluetooth test image is not a scalable map. Reuse its
     // badges at their original proportions, drawing the roads for this viewport.

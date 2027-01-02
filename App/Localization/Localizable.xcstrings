@@ -5007,6 +5007,17 @@
         }
       }
     },
+    "仪表屏隐藏表盘、底栏和音乐卡片。关闭后恢复原布局。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide gauges, the bottom strip and music cards on the instrument screen. Turn off to restore your layout."
+          }
+        }
+      }
+    },
     "纯地图": {
       "extractionState": "manual",
       "localizations": {

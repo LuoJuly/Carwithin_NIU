@@ -67,7 +67,17 @@ internal data class UltraOptions(
     val singlePower: Boolean = false,
     val powerLimit: Int = 2000,
     val independentMap: Boolean = false,
+    val mapOnly: Boolean = false,
 ) {
+    val fullMap get() = mapOnly || style == UltraStyle.MEDIA
+    val showMusic get() = music && !mapOnly
+
+    fun layout(w: Float, h: Float): UltraLayout {
+        if (!mapOnly) return ultraLayout(w, h, pressure, style, proportion)
+        val empty = UltraBox(0f, 0f, 0f, 0f)
+        return UltraLayout(empty, UltraBox(0f, 0f, w, h), empty, null)
+    }
+
     fun withMapSource(independent: Boolean) = copy(independentMap = independent, music = false)
 
     val standaloneMap get() = enabled && independentMap
@@ -108,7 +118,7 @@ internal data class UltraOptions(
             .putString("mapMode", mapMode.name).putString("quality", quality.name)
             .putBoolean("phoneCluster", phoneCluster).putString("vehicle", vehicle.name).putBoolean("music", music)
             .putString("barLayout", barLayout.name).putString("proportion", proportion.name)
-            .putBoolean("independentMap", independentMap)
+            .putBoolean("independentMap", independentMap).putBoolean("mapOnly", mapOnly)
             .putBoolean("singlePower", singlePower).putInt("powerLimit", powerLimit)
             .putInt("menuPercent", menuPercent).putBoolean("pressure", pressure).apply()
     }
@@ -143,6 +153,7 @@ internal data class UltraOptions(
                 prefs.getBoolean("singlePower", false),
                 prefs.getInt("powerLimit", 2000).takeIf { it in powerLimits } ?: 2000,
                 prefs.getBoolean("independentMap", false),
+                prefs.getBoolean("mapOnly", false),
             )
         }
     }
@@ -259,7 +270,7 @@ internal data class UltraLayout(
 internal data class UltraMapFrame(val size: Pair<Int, Int>, val mapFraction: Float)
 
 internal fun ultraIndependentFrame(w: Float, h: Float, options: UltraOptions, full: Boolean): UltraMapFrame {
-    val layout = ultraLayout(w, h, options.pressure, options.style, options.proportion)
+    val layout = options.layout(w, h)
     val zone = if (full) UltraBox(0f, 0f, w, h) else layout.videoMap
     return UltraMapFrame(ultraCanvasSizes(zone, options).first(), if (full) 1f else layout.mapFraction)
 }
@@ -410,7 +421,7 @@ private class UltraLiveScenes(
     @Synchronized
     fun select(next: UltraOptions, reload: Boolean = false) {
         if (closed) return
-        val id = state.select(next, reload)
+        val id = state.select(if (next.mapOnly) next.copy(archive = null) else next, reload)
         if (id != null || state.pending == null) {
             warming?.cancel()
             warming = null
@@ -422,7 +433,7 @@ private class UltraLiveScenes(
         visible?.let { publish(it.first, it.second) }
         if (id == null) {
             if (state.pending == null && state.active != null) status.value = "实时预览"
-            if (next.archive == null) status.value = "实时预览"
+            if (next.mapOnly || next.archive == null) status.value = "实时预览"
             return
         }
         status.value = "正在加载原厂主题"
